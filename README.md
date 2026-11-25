@@ -1,5 +1,18 @@
 # Garmin / COROS 活動同步
 
+## Work 跑步課表 → Garmin Connect
+
+新課表或 COROS 的既有跑步課表可透過 `Garmin planned workouts` 送進 Garmin Connect 日曆。下列命令在本機讀取課表 JSON、加密資料，再使用 Git Credential Manager 已登入的 GitHub 帳號觸發 GitHub Actions。GitHub 只接收密文和請求編號。
+
+```powershell
+python -m scripts.garmin.workout_dispatch --preview PATH_TO_WORKOUT_JSON
+python -m scripts.garmin.workout_dispatch --send PATH_TO_WORKOUT_JSON
+```
+
+預覽驗證日期、分段和強度。正式送出會回讀 Garmin Connect 日曆，手錶可在下一次同步後開啟課表。課表 JSON 可用 `workouts` 放討論後的分段，或用 `coros_workouts` 放 COROS MCP 的完整跑步分段。COROS 強度只有區間編號時，`coros_zones` 接受已確認的配速或心率上下限。
+
+送課表流程沿用活動同步的 Garmin 帳號設定和加密工作階段快取。工作流程另使用 `GARMIN_WORKOUT_REQUEST_KEY` 來解密課表，搭配 repo 內的公鑰。
+
 ## Garmin 登入 429 與 Actions session
 
 使用 Python 3.12 以上及 `garminconnect==0.3.18`，取代舊的 Garth OAuth1
