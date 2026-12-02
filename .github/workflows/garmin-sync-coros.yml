@@ -15,6 +15,8 @@ on:
         description: Maximum activities to sync in this run
         type: number
         default: 25
+  push:
+    branches: [codex/garmin-personal-api-preview]
   schedule:
     - cron: '0 1,8,21 * * *'
 
@@ -24,7 +26,7 @@ concurrency:
 
 jobs:
   sync:
-    if: github.ref_name == github.event.repository.default_branch || inputs.mode == 'preview'
+    if: github.ref_name == github.event.repository.default_branch || inputs.mode == 'preview' || github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -32,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: ${{ inputs.mode != 'preview' }}
+          persist-credentials: ${{ github.event_name != 'push' && inputs.mode != 'preview' }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -44,11 +46,11 @@ jobs:
           PYTHONPATH: scripts
           GARMIN_PERSONAL_API_KEY: ${{ secrets.GARMIN_PERSONAL_API_KEY }}
           GARMIN_SESSION_KEY: ${{ secrets.GARMIN_SESSION_KEY }}
-          COROS_EMAIL: ${{ inputs.mode != 'preview' && secrets.COROS_EMAIL || '' }}
-          COROS_PASSWORD: ${{ inputs.mode != 'preview' && secrets.COROS_PASSWORD || '' }}
+          COROS_EMAIL: ${{ github.event_name != 'push' && inputs.mode != 'preview' && secrets.COROS_EMAIL || '' }}
+          COROS_PASSWORD: ${{ github.event_name != 'push' && inputs.mode != 'preview' && secrets.COROS_PASSWORD || '' }}
           START_DATE: ${{ inputs.start_date }}
           MAX_ACTIVITIES: ${{ inputs.max_activities || 25 }}
-          MODE: ${{ inputs.mode }}
+          MODE: ${{ github.event_name == 'push' && 'preview' || inputs.mode }}
         run: |
           args=(--limit "$MAX_ACTIVITIES")
           if [[ "$MODE" == preview ]]; then args+=(--preview); fi
