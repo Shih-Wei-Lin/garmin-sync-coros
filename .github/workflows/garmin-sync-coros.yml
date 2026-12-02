@@ -55,8 +55,17 @@ jobs:
                       ids = list_activity_ids(garmin, start, today)
                       if len(ids) != 1:
                           raise SystemExit("Expected exactly one migration candidate; no import attempted.")
-                      activity = garmin.get_activity(ids[0])
-                      candidate = datetime.fromisoformat(activity["startTimeGMT"]).replace(tzinfo=timezone.utc)
+                      activity = garmin.search_activities(start_date=start, end_date=today)[0]
+                      if str(activity["activityId"]) != ids[0]:
+                          raise SystemExit("Candidate changed while checking dates; no import attempted.")
+                      raw_start = activity.get("startTimeGMT")
+                      zone = timezone.utc
+                      if raw_start is None:
+                          raw_start = activity["startTimeLocal"]
+                          zone = ZoneInfo("Asia/Taipei")
+                      candidate = datetime.fromisoformat(raw_start)
+                      if candidate.tzinfo is None:
+                          candidate = candidate.replace(tzinfo=zone)
                       if candidate <= prior_run:
                           raise SystemExit("Candidate predates the last legacy run; no import attempted.")
                       coros = CorosClient(os.environ["COROS_EMAIL"], os.environ["COROS_PASSWORD"])
@@ -74,7 +83,7 @@ jobs:
                           value = int(value)
                           times.append(datetime.fromtimestamp(value / 1000 if value > 10**11 else value,
                                                                tz=timezone.utc))
-                      if details["totalPage"] > 1 and (not times or min(times) >= candidate):
+                      if int(details["totalPage"]) > 1 and (not times or min(times) >= candidate):
                           raise SystemExit("COROS lookup did not cover the migration candidate.")
                       if any(abs((value - candidate).total_seconds()) <= 120 for value in times):
                           raise SystemExit("COROS already has a possible match; no import attempted.")
