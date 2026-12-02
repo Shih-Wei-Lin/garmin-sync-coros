@@ -6,6 +6,7 @@ import certifi
 
 from oss2 import SizedFileAdapter, determine_part_size
 from oss2.models import PartInfo
+from oss.sts_token_error import STS_HTTP_RETRY
 from utils.coros_oss_credients_utils import decode
 
 
@@ -42,7 +43,10 @@ class AliOssClient:
 
         sts_token_response = None
         for sts_token_url, extra_headers in sts_calls:
-            response = self.req.request('GET', sts_token_url, headers=extra_headers)
+            response = self.req.request(
+                'GET', sts_token_url, headers=extra_headers, timeout=20,
+                retries=STS_HTTP_RETRY, redirect=False,
+            )
             try:
                 parsed = json.loads(response.data)
             except ValueError:
@@ -67,7 +71,6 @@ class AliOssClient:
     
     def multipart_upload(self, filePath, fileName):
         key = f"fit_zip/{fileName}"
-        print(key)
         init_multipart_upload_result = self.client.init_multipart_upload(key)
         if init_multipart_upload_result.status != 200:
             raise AliOssError("初始化阿里云分片上传异常")

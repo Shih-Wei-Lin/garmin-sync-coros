@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from oss.aws_oss_client import AwsOssClient
-from oss.sts_token_error import StsTokenError
+from oss.sts_token_error import STS_HTTP_RETRY, StsTokenError
 from coros.coros_client import CorosClient, CorosActivityUploadError
 
 
@@ -40,7 +40,7 @@ class CorosAwsTests(unittest.TestCase):
                 self.http.request.assert_called_with(
                     'GET', f'https://{host}/api/proxy/oss/sts?bucket={bucket}&service=aws&v=2',
                     headers={'Cookie': 'CPL-coros-token=private-token'},
-                    timeout=20, retries=False, redirect=False,
+                    timeout=20, retries=STS_HTTP_RETRY, redirect=False,
                 )
                 self.assertEqual(client.bucket, bucket)
                 self.assertEqual(self.boto.call_args.kwargs['region_name'], aws_region)
@@ -82,10 +82,28 @@ class CorosAwsTests(unittest.TestCase):
         client = CorosClient('email', 'password')
         client.accessToken, client.regionId, client.teamapi = 'private-token', 1, 'https://teamapi.coros.com'
         client.req = Mock()
-        client.req.request.return_value.data = b'<html>private response</html>'
+        client.req.request.return_value = Mock(status=200, data=b'<html>private response</html>')
         with redirect_stdout(StringIO()), self.assertRaises(CorosActivityUploadError) as error:
             client.uploadActivity('fit_zip/user/activity.zip', 'md5', 'activity.zip', 4)
         self.assertNotIn('private', str(error.exception))
+
+    def test_import_requires_a_confirmed_result_and_never_retries_the_post(self):
+        client = CorosClient('email', 'password')
+        client.accessToken, client.regionId, client.teamapi = 'token', 1, 'https://teamapi.coros.com'
+        client.req = Mock()
+        for payload, expected in [({'result': '1001', 'message': 'Service exceptions'}, False),
+                                  ({'result': '0000'}, False),
+                                  ({'result': '0000', 'data': {'status': 2}}, True)]:
+            with self.subTest(payload=payload):
+                client.req.request.return_value = Mock(status=200, data=json.dumps(payload).encode())
+                self.assertEqual(client.uploadActivity('file', 'md5', 'activity.zip', 4), expected)
+                self.assertFalse(client.req.request.call_args.kwargs['retries'])
+
+    def test_sts_retry_is_limited_to_get_and_transient_server_errors(self):
+        self.assertEqual(STS_HTTP_RETRY.total, 2)
+        self.assertTrue(STS_HTTP_RETRY.is_retry('GET', 503))
+        self.assertFalse(STS_HTTP_RETRY.is_retry('POST', 503))
+        self.assertFalse(STS_HTTP_RETRY.is_retry('GET', 401))
 
 
 class GarminToCorosFailureTests(unittest.TestCase):

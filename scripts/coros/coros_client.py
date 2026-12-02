@@ -71,21 +71,24 @@ class CorosClient:
           bucket = STS_CONFIG[self.regionId]["bucket"]
           serviceName = STS_CONFIG[self.regionId]["service"]
           data = {"source":1,"timezone":32,"bucket":f"{bucket}","md5":f"{md5}","size":size,"object":f"{oss_object}","serviceName":f"{serviceName}","oriFileName":f"{fileName}"}
-          json_data = json.dumps(data)
-          json_str = str(json_data)
-          print(json_str)
           response = self.req.request(
               method = 'POST',
               url=upload_url,
-              fields={ "jsonParameter": json_str},
-              headers=headers
+              fields={ "jsonParameter": json.dumps(data) },
+              headers=headers,
+              timeout=60,
+              retries=False,
+              redirect=False,
           )
+          if response.status != 200:
+              raise CorosActivityUploadError(f'COROS activity import returned HTTP {response.status}.')
           upload_response = json.loads(response.data)
-          print(upload_response)
-          if upload_response["data"].get("status") == 2 and  upload_response["result"] == "0000":
-             return True
-          else:
-             return False
+          if not isinstance(upload_response, dict) or upload_response.get("result") != "0000":
+              return False
+          details = upload_response.get("data")
+          return isinstance(details, dict) and details.get("status") == 2
+        except CorosActivityUploadError:
+            raise
         except Exception as err:
             raise CorosActivityUploadError(
                 f'COROS activity import failed ({type(err).__name__}).'

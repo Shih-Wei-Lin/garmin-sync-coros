@@ -6,7 +6,7 @@ import certifi
 from boto3.s3.transfer import TransferConfig
 
 
-from oss.sts_token_error import StsTokenError
+from oss.sts_token_error import STS_HTTP_RETRY, StsTokenError
 from utils.coros_oss_credients_utils import decode
 from coros.region_config import REGIONCONFIG
 from coros.sts_config import STS_CONFIG
@@ -30,7 +30,7 @@ class AwsOssClient:
         response = self.req.request(
             'GET', sts_token_url,
             headers={'Cookie': f"{region['TOKEN']}={self.access_token}"},
-            timeout=20, retries=False, redirect=False,
+            timeout=20, retries=STS_HTTP_RETRY, redirect=False,
         )
         if response.status != 200:
             raise StsTokenError(f'COROS AWS upload credentials: HTTP {response.status}')
@@ -70,7 +70,6 @@ class AwsOssClient:
           Key=f"fit_zip/{fileName}",
           Config=config
       )
-      print(f"File {fileName} uploaded successfully!")
 
 
 
