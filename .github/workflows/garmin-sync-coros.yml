@@ -1,101 +1,56 @@
 name: garmin-sync-coros
 
 on:
-  push:
-    branches: [codex/garmin-personal-api-preview]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Preview Garmin downloads or sync to COROS
+        type: choice
+        options: [preview, sync]
+        default: preview
+      start_date:
+        description: First day to sync (YYYY-MM-DD, Taipei time, required for first sync)
+        type: string
+      max_activities:
+        description: Maximum activities to sync in this run
+        type: number
+        default: 25
+  schedule:
+    - cron: '0 1,8,21 * * *'
 
 concurrency:
   group: garmin-coros-sync
   cancel-in-progress: false
 
 jobs:
-  verify:
+  sync:
+    if: github.ref_name == github.event.repository.default_branch || inputs.mode == 'preview'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: ${{ inputs.mode != 'preview' }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
-      - run: python -m pip install -r requirements.txt
-      - name: Verify one activity is missing from COROS and safely test incremental sync
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Read Garmin activities and sync to COROS
         env:
           PYTHONPATH: scripts
           GARMIN_PERSONAL_API_KEY: ${{ secrets.GARMIN_PERSONAL_API_KEY }}
           GARMIN_SESSION_KEY: ${{ secrets.GARMIN_SESSION_KEY }}
-          COROS_EMAIL: ${{ secrets.COROS_EMAIL }}
-          COROS_PASSWORD: ${{ secrets.COROS_PASSWORD }}
+          COROS_EMAIL: ${{ inputs.mode != 'preview' && secrets.COROS_EMAIL || '' }}
+          COROS_PASSWORD: ${{ inputs.mode != 'preview' && secrets.COROS_PASSWORD || '' }}
+          START_DATE: ${{ inputs.start_date }}
+          MAX_ACTIVITIES: ${{ inputs.max_activities || 25 }}
+          MODE: ${{ inputs.mode }}
         run: |
-          python - <<'PY'
-          import os
-          import tempfile
-          from datetime import date, datetime, timezone
-          from pathlib import Path
-          from zoneinfo import ZoneInfo
-
-          from coros.coros_client import CorosClient
-          from garmin.personal_sync import CorosUploader, list_activity_ids, sync
-          from garmin.sync_state import SyncState
-          from garmin_personal_api import GarminPersonalApiClient, PersonalApiAuthenticator
-
-          start = date(2026, 12, 1)
-          today = datetime.now(ZoneInfo("Asia/Taipei")).date()
-          prior_run = datetime(2026, 12, 1, 9, 44, 22, tzinfo=timezone.utc)
-          store = SyncState(os.environ["GARMIN_SESSION_KEY"])
-          if store.load() is not None:
-              raise SystemExit("Migration state already exists; avoid repeating the first import.")
-          with tempfile.TemporaryDirectory() as temporary:
-              directory = Path(temporary)
-              with PersonalApiAuthenticator(bearer_token_cache_file=directory / "bearer.json") as auth:
-                  token = auth.obtain_token(os.environ["GARMIN_PERSONAL_API_KEY"])
-                  with GarminPersonalApiClient(token.access_token) as garmin:
-                      ids = list_activity_ids(garmin, start, today)
-                      if len(ids) != 1:
-                          raise SystemExit("Expected exactly one migration candidate; no import attempted.")
-                      activity = garmin.search_activities(start_date=start, end_date=today)[0]
-                      if str(activity["activityId"]) != ids[0]:
-                          raise SystemExit("Candidate changed while checking dates; no import attempted.")
-                      raw_start = activity.get("startTimeGMT")
-                      zone = timezone.utc
-                      if raw_start is None:
-                          raw_start = activity["startTimeLocal"]
-                          zone = ZoneInfo("Asia/Taipei")
-                      candidate = datetime.fromisoformat(raw_start)
-                      if candidate.tzinfo is None:
-                          candidate = candidate.replace(tzinfo=zone)
-                      if candidate <= prior_run:
-                          raise SystemExit("Candidate predates the last legacy run; no import attempted.")
-                      coros = CorosClient(os.environ["COROS_EMAIL"], os.environ["COROS_PASSWORD"])
-                      coros.login()
-                      page = coros.getActivities(50, 1)
-                      if page.get("result") != "0000":
-                          raise SystemExit("Unable to confirm COROS activity coverage.")
-                      details = page["data"]
-                      times = []
-                      for row in details["dataList"]:
-                          value = next((row[key] for key in ("startTime", "startTimeStamp", "beginTime")
-                                        if str(row.get(key, "")).isdigit()), None)
-                          if value is None:
-                              raise SystemExit("Unrecognized COROS timestamp; no import attempted.")
-                          value = int(value)
-                          times.append(datetime.fromtimestamp(value / 1000 if value > 10**11 else value,
-                                                               tz=timezone.utc))
-                      if int(details["totalPage"]) > 1 and (not times or min(times) >= candidate):
-                          raise SystemExit("COROS lookup did not cover the migration candidate.")
-                      if any(abs((value - candidate).total_seconds()) <= 120 for value in times):
-                          raise SystemExit("COROS already has a possible match; no import attempted.")
-                      print("Verified one Garmin activity after the legacy run with no matching COROS activity.")
-                      initial = {"start_date": start.isoformat(), "last_scan": None, "activities": {}}
-                      if sync(garmin, CorosUploader(coros), store, initial, today, directory, limit=1):
-                          raise SystemExit("The test import was not confirmed.")
-                      state = store.load()
-                      if state["activities"].get(ids[0]) != "synced":
-                          raise SystemExit("The test activity has no confirmed sync checkpoint.")
-                      if any(candidate not in state["activities"] for candidate in list_activity_ids(garmin, start, today)):
-                          raise SystemExit("A new activity appeared during the pilot; dedupe run was deferred.")
-                      sync(garmin, None, store, state, today, directory, limit=1)
-                      print("Confirmed the second scan skips the imported activity.")
-          PY
+          args=(--limit "$MAX_ACTIVITIES")
+          if [[ "$MODE" == preview ]]; then args+=(--preview); fi
+          if [[ -n "$START_DATE" ]]; then args+=(--start-date "$START_DATE"); fi
+          python -m garmin.personal_sync "${args[@]}"
