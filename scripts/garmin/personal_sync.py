@@ -1,12 +1,15 @@
 import argparse
 import os
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import sleep
 from zipfile import BadZipFile, ZipFile
 from zoneinfo import ZoneInfo
 
+from cryptography.fernet import InvalidToken
 from garmin_personal_api import GarminPersonalApiClient, GarminPersonalApiError, HttpError, PersonalApiAuthenticator
 
 from coros.coros_client import CorosActivityUploadError, CorosClient
@@ -18,13 +21,55 @@ from utils.md5_utils import calculate_md5_file
 
 LOOKBACK_DAYS = 7
 PAGE_SIZE = 100
+GARMIN_RETRY_DELAYS = (2, 6)
+
+
+class GarminRequestError(RuntimeError):
+    pass
+
+
+def garmin_request(stage, request, *args, **kwargs):
+    for delay in (*GARMIN_RETRY_DELAYS, None):
+        try:
+            return request(*args, **kwargs)
+        except HttpError as error:
+            status = error.status_code
+            if delay is None or status not in (500, 502, 503, 504):
+                raise GarminRequestError(f"Garmin Personal API {stage} failed (HTTP {status}).") from None
+            print(f"Garmin Personal API {stage} returned HTTP {status}. Retrying in {delay}s.", flush=True)
+            sleep(delay)
+
+
+@contextmanager
+def bearer_cache(token_path, encrypted_path, cipher):
+    restored = None
+    if encrypted_path and encrypted_path.is_file():
+        try:
+            restored = cipher.decrypt(encrypted_path.read_bytes())
+        except InvalidToken:
+            print("Discarding a Garmin bearer cache that could not be decrypted.")
+            encrypted_path.unlink()
+        else:
+            token_path.touch(mode=0o600, exist_ok=False)
+            token_path.write_bytes(restored)
+    try:
+        yield token_path
+    finally:
+        if encrypted_path and token_path.is_file():
+            updated = token_path.read_bytes()
+            if updated != restored:
+                encrypted_path.parent.mkdir(parents=True, exist_ok=True)
+                encrypted_path.write_bytes(cipher.encrypt(updated))
 
 
 def list_activity_ids(garmin, start, today):
     ids = {}
     offset = 0
     while True:
-        page = garmin.search_activities(start=offset, limit=PAGE_SIZE, start_date=start, end_date=today)
+        page = garmin_request(
+            "activity listing", garmin.search_activities,
+            start=offset, limit=PAGE_SIZE, start_date=start, end_date=today,
+        )
         if not isinstance(page, list):
             raise ValueError("Unexpected Garmin activity list response.")
         if not page:
@@ -41,7 +86,7 @@ def list_activity_ids(garmin, start, today):
 
 
 def download_activity(garmin, activity_id):
-    data = garmin.download_activity(activity_id)
+    data = garmin_request("activity download", garmin.download_activity, activity_id)
     try:
         with ZipFile(BytesIO(data)) as archive:
             if not any(Path(entry.filename).suffix.lower() in (".fit", ".tcx") and not entry.is_dir()
@@ -112,6 +157,10 @@ def sync(garmin, uploader, store, state, today, directory, *, limit=25, preview=
         try:
             path.write_bytes(download_activity(garmin, activity_id))
             object_name, checksum = uploader.upload(path)
+        except GarminRequestError as error:
+            print(error)
+            failed = True
+            continue
         except Exception as error:
             print(f"Could not prepare an activity ({type(error).__name__}).")
             failed = True
@@ -146,6 +195,7 @@ def main():
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--start-date", type=date.fromisoformat)
     parser.add_argument("--rescan", action="store_true")
+    parser.add_argument("--bearer-cache", type=Path)
     parser.add_argument("--limit", type=int, default=25)
     parser.add_argument("--remote", default="origin")
     recovery = parser.add_mutually_exclusive_group()
@@ -202,13 +252,13 @@ def main():
             uploader = CorosUploader(CorosClient(email, password))
         with TemporaryDirectory(prefix="garmin-activity-") as temp:
             directory = Path(temp)
-            with PersonalApiAuthenticator(bearer_token_cache_file=directory / "bearer.json") as auth:
-                token = auth.obtain_token(api_key)
+            with (
+                bearer_cache(directory / "bearer.json", args.bearer_cache, store.cipher) as token_path,
+                PersonalApiAuthenticator(bearer_token_cache_file=token_path) as auth,
+            ):
+                token = garmin_request("token exchange", auth.obtain_token, api_key)
                 with GarminPersonalApiClient(token.access_token) as garmin:
                     return sync(garmin, uploader, store, state, today, directory, limit=args.limit, preview=args.preview)
-    except HttpError as error:
-        print(f"Garmin Personal API returned HTTP {error.status_code}.")
-        return 1
     except GarminPersonalApiError:
         print("Garmin Personal API returned an invalid token or activity response.")
         return 1

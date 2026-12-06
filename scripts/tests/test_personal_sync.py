@@ -10,11 +10,12 @@ from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 from cryptography.fernet import Fernet
+from garmin_personal_api import HttpError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from coros.coros_client import CorosActivityUploadError
-from garmin.personal_sync import CorosUploader, list_activity_ids, sync
+from garmin.personal_sync import CorosUploader, GarminRequestError, bearer_cache, garmin_request, list_activity_ids, sync
 from garmin.sync_state import SyncState
 
 
@@ -104,6 +105,37 @@ class PersonalSyncTests(unittest.TestCase):
         self.garmin.search_activities.return_value = [{'activityId': 123}]
         with self.assertRaisesRegex(ValueError, 'repeated activity page'):
             list_activity_ids(self.garmin, self.today, self.today)
+
+    def test_garmin_retries_server_errors_but_not_unauthorized(self):
+        def http_error(status):
+            return HttpError(status_code=status, method='GET', url='https://example.com', response_text='private')
+
+        with patch('garmin.personal_sync.sleep') as pause:
+            request = Mock(side_effect=[http_error(500), http_error(503), ['ok']])
+            self.assertEqual(garmin_request('activity listing', request), ['ok'])
+            self.assertEqual([item.args[0] for item in pause.call_args_list], [2, 6])
+            pause.reset_mock()
+            request = Mock(side_effect=http_error(401))
+            with self.assertRaisesRegex(GarminRequestError, r'token exchange failed \(HTTP 401\)'):
+                garmin_request('token exchange', request)
+            request.assert_called_once_with()
+            pause.assert_not_called()
+
+    def test_bearer_cache_encrypts_before_saving_even_on_sync_failure(self):
+        encrypted = self.directory / 'personal-bearer.enc'
+        token = self.directory / 'bearer.json'
+        payload = b'{"access_token": "test-token"}'
+        with self.assertRaisesRegex(RuntimeError, 'sync failed'):
+            with bearer_cache(token, encrypted, self.store.cipher):
+                token.write_bytes(payload)
+                raise RuntimeError('sync failed')
+        snapshot = encrypted.read_bytes()
+        self.assertNotIn(b'test-token', snapshot)
+        token.unlink()
+        with bearer_cache(token, encrypted, self.store.cipher):
+            self.assertEqual(token.read_bytes(), payload)
+            self.assertEqual(token.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(encrypted.read_bytes(), snapshot)
 
     def test_uploader_reuses_storage_across_activities(self):
         path = self.directory / 'activity.zip'

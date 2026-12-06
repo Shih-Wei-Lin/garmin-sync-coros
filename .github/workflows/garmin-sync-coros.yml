@@ -39,6 +39,12 @@ jobs:
           cache: pip
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
+      - name: Restore encrypted Garmin bearer cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .garmin-cache/personal-bearer.enc
+          key: garmin-personal-bearer-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: garmin-personal-bearer-v1-
       - name: Read Garmin activities and sync to COROS
         env:
           PYTHONPATH: scripts
@@ -50,7 +56,13 @@ jobs:
           MAX_ACTIVITIES: ${{ inputs.max_activities || 25 }}
           MODE: ${{ inputs.mode }}
         run: |
-          args=(--limit "$MAX_ACTIVITIES")
+          args=(--limit "$MAX_ACTIVITIES" --bearer-cache .garmin-cache/personal-bearer.enc)
           if [[ "$MODE" == preview ]]; then args+=(--preview); fi
           if [[ -n "$START_DATE" ]]; then args+=(--start-date "$START_DATE"); fi
           python -m garmin.personal_sync "${args[@]}"
+      - name: Save encrypted Garmin bearer cache
+        if: ${{ !cancelled() && hashFiles('.garmin-cache/personal-bearer.enc') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .garmin-cache/personal-bearer.enc
+          key: garmin-personal-bearer-v1-${{ github.run_id }}-${{ github.run_attempt }}
