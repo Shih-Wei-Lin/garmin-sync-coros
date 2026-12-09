@@ -1,9 +1,12 @@
 import logging
 import os
+import time
 from enum import Enum, auto
+from functools import wraps
+from pathlib import Path
 import requests
 
-import garth
+from garminconnect import Garmin
 
 
 from .garmin_url_dict import GARMIN_URL_DICT
@@ -11,43 +14,69 @@ from .garmin_url_dict import GARMIN_URL_DICT
 logger = logging.getLogger(__name__)
 
 
+def is_duplicate_activity(detailed_import_result):
+  """Return whether Garmin's import response reports a duplicate activity."""
+  if not isinstance(detailed_import_result, dict):
+    return False
+
+  failures = detailed_import_result.get("failures")
+  if not isinstance(failures, list):
+    return False
+
+  for failure in failures:
+    if not isinstance(failure, dict):
+      continue
+    messages = failure.get("messages")
+    if not isinstance(messages, list):
+      continue
+    if any(
+        isinstance(message, dict)
+        and message.get("content") == "Duplicate Activity."
+        for message in messages
+    ):
+      return True
+  return False
+
+
 class GarminClient:
   def __init__(self, email, password, auth_domain, newest_num):
-        self.auth_domain = auth_domain
-        self.email = email
-        self.password = password
-        self.garthClient = garth
+        region = str(auth_domain or 'COM').upper()
+        if region not in ('COM', 'CN'):
+          raise ValueError('GARMIN_AUTH_DOMAIN must be COM or CN')
+        self.api = Garmin(email, password, is_cn=region == 'CN')
+        self.tokenstore = os.getenv('GARMINTOKENS', str(Path(__file__).resolve().parents[2] / '.garmin-session'))
+        self.logged_in = False
         self.newestNum = int(newest_num)
         self.headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.88 Safari/537.36",
-            "origin": GARMIN_URL_DICT.get("SSO_URL_ORIGIN"),
+            "origin": f"https://sso.garmin.{'cn' if region == 'CN' else 'com'}",
             "nk": "NT"
         }
   
   ## 登录装饰器
   def login(func):    
-    def ware(self, *args, **kwargs):    
-      try:
-         garth.client.username
-      except Exception:
-        logger.warning("Garmin is not logging in or the token has expired.")
-        if self.auth_domain and str(self.auth_domain).upper() == "CN":
-          self.garthClient.configure(domain="garmin.cn")
-        self.garthClient.login(self.email, self.password)
-        
-        # del self.garthClient.sess.headers['User-Agent']
-        del self.garthClient.client.sess.headers['User-Agent']
-
+    @wraps(func)
+    def ware(self, *args, **kwargs):
+      if not self.logged_in:
+        try:
+          self.api.login(self.tokenstore)
+          self.api.client.dump(self.tokenstore)
+        except Exception as err:
+          raise GarminNoLoginException(
+              f'Garmin login failed ({type(err).__name__}). Check credentials, region, '
+              'MFA requirements, or Garmin rate limiting; do not repeatedly retry.'
+          ) from None
+        self.logged_in = True
       return func(self, *args, **kwargs)
     return ware
   
   @login 
   def download(self, path, **kwargs):
-     return self.garthClient.download(path, **kwargs)
+     return self.api.download(path, **kwargs)
   
   @login 
   def connectapi(self, path, **kwargs):
-      return self.garthClient.connectapi(path, **kwargs)
+      return self.api.connectapi(path, **kwargs)
      
 
   ## 获取运动
@@ -57,36 +86,17 @@ class GarminClient:
      activities =  self.connectapi(path=GARMIN_URL_DICT["garmin_connect_activities"], params=params)
      return activities;
 
-  # ## 获取所有运动
-  # def getAllActivities(self): 
-  #   all_activities = []
-  #   start = 0
-  #   limit=100
-  #   if 0 < self.newestNum < 100:
-  #     limit = self.newestNum
-      
-  #   while(True):
-  #     activities = self.getActivities(start=start, limit=limit)
-  #     if len(activities) > 0:
-  #       all_activities.extend(activities)
-        
-  #       if 0 < self.newestNum < 100 or start > self.newestNum:
-  #          return all_activities
-  #     else:
-  #        return all_activities
-  #     start += limit
-
-  ## 获取所有运动
-  def getAllActivities(self): 
+  def getAllActivities(self):
     all_activities = []
-    start = 0
-    while(True):
-      activities = self.getActivities(start=start, limit=100)
-      if len(activities) > 0:
-         all_activities.extend(activities)
-      else:
-         return all_activities
-      start += 100
+    while True:
+      limit = min(100, self.newestNum - len(all_activities)) if self.newestNum > 0 else 100
+      activities = self.getActivities(start=len(all_activities), limit=limit)
+      if not activities:
+        return all_activities
+      all_activities.extend(activities)
+      if 0 < self.newestNum <= len(all_activities):
+        return all_activities[:self.newestNum]
+      time.sleep(1)
 
   ## 下载原始格式的运动
   def downloadFitActivity(self, activity):
@@ -106,6 +116,7 @@ class GarminClient:
     )
 
     if allowed_file_extension:
+       status = "UPLOAD_EXCEPTION"
        try:
         with open(activity_path, 'rb') as file:
           file_data = file.read()
@@ -114,19 +125,32 @@ class GarminClient:
           }
 
           url_path = GARMIN_URL_DICT["garmin_connect_upload"]
-          upload_url = f"https://connectapi.{self.garthClient.client.domain}{url_path}"
-          self.headers['Authorization'] = str(self.garthClient.client.oauth2_token)
-          response = requests.post(upload_url, headers=self.headers, files=fields)
+          # Validate/refresh the session before the raw upload that preserves HTTP 409 details.
+          self.api.connectapi('/userprofile-service/socialProfile')
+          upload_url = f"https://connectapi.{self.api.client.domain}{url_path}"
+          headers = {**self.headers, **self.api.client.get_api_headers()}
+          response = requests.post(upload_url, headers=headers, files=fields, timeout=60)
           res_code = response.status_code
           result = response.json()
-          uploadId =  result.get("detailedImportResult").get('uploadId')
+          detailed_import_result = (
+              result.get("detailedImportResult")
+              if isinstance(result, dict)
+              else None
+          )
+          uploadId = (
+              detailed_import_result.get("uploadId")
+              if isinstance(detailed_import_result, dict)
+              else None
+          )
           isDuplicateUpload = uploadId == None or uploadId == ''
           if res_code == 202 and not isDuplicateUpload:
               status = "SUCCESS"
-          elif res_code == 409 and result.get("detailedImportResult").get("failures")[0].get('messages')[0].get('content') == "Duplicate Activity.":
-              status = "DUPLICATE_ACTIVITY" 
+          elif res_code == 409 and is_duplicate_activity(detailed_import_result):
+              status = "DUPLICATE_ACTIVITY"
+          else:
+              print(f"  -> HTTP {res_code}: {result}")
        except Exception as e:
-            print(e)
+            print(f"  -> exception: {e}")
             status = "UPLOAD_EXCEPTION"
        finally:
             return status

@@ -32,3 +32,10 @@ config.yaml
 /webdav-fit
 /garmin-fit
 /coros-fit
+/db
+/backups
+sync-coros-garmin.ps1
+/.venv/
+/.env
+/.garmin-session/
+/.garmin-cache/

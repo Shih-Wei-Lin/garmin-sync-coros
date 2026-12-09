@@ -35,5 +35,5 @@ class ActivityDiscoveryTest(unittest.TestCase):
                             yield row(4)
                             raise ValueError("incomplete listing")
                         db.saveActivities(broken_rows())
-                    expected = [3] if source == "garmin" else [{"id": 3, "sportType": 4}]
+                    expected = [2, 3] if source == "garmin" else [{"id": i, "sportType": 4} for i in (2, 3)]
                     self.assertEqual(db.getUnSyncActivity(), expected)
