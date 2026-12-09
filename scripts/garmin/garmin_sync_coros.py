@@ -57,19 +57,15 @@ if __name__ == "__main__":
   COROS_EMAIL = SYNC_CONFIG["COROS_EMAIL"]
   COROS_PASSWORD = SYNC_CONFIG["COROS_PASSWORD"]
   corosClient = CorosClient(COROS_EMAIL, COROS_PASSWORD)
-  corosClient.login()
   all_activities = garminClient.getAllActivities()
   if all_activities == None or len(all_activities) == 0:
       exit()
-  for activity in all_activities:
-      activity_id = activity["activityId"]
-      garmin_db.saveActivity(activity_id)
-
-  
+  garmin_db.saveActivities((activity["activityId"],) for activity in all_activities)
 
   un_sync_id_list = garmin_db.getUnSyncActivity()
   if un_sync_id_list == None or len(un_sync_id_list) == 0:
       exit()
+  corosClient.login()
   file_path_list = []
   
   for un_sync_id in un_sync_id_list:
@@ -99,9 +95,10 @@ if __name__ == "__main__":
 
       file_path = un_sync_info["file_path"]
       un_sync_id = un_sync_info["un_sync_id"]
-      oss_obj = client.multipart_upload(file_path,  f"{corosClient.userId}/{calculate_md5_file(file_path)}.zip")
+      digest = calculate_md5_file(file_path)
+      client.multipart_upload(file_path,  f"{corosClient.userId}/{digest}.zip")
       size = os.path.getsize(file_path)
-      upload_result = corosClient.uploadActivity(f"fit_zip/{corosClient.userId}/{calculate_md5_file(file_path)}.zip", calculate_md5_file(file_path), f"{un_sync_id}.zip", size)
+      upload_result = corosClient.uploadActivity(f"fit_zip/{corosClient.userId}/{digest}.zip", digest, f"{un_sync_id}.zip", size)
       if upload_result:
           garmin_db.updateSyncStatus(un_sync_id)
     except Exception as err:

@@ -13,15 +13,19 @@ class CorosDB:
     def coros_db_name(self):
         return self._coros_db_name
 
-     ## 保存Stryd运动信息
     def saveActivity(self, id, sport_type):
-        exists_select_sql = 'SELECT * FROM coros_activity WHERE activity_id = ?'
+        self.saveActivities([(id, sport_type)])
+
+    def saveActivities(self, rows):
         with SqliteDB(self._coros_db_name) as db:
-            exists_query_set = db.execute(exists_select_sql, (id,)).fetchall()
-            query_size = len(exists_query_set)
-            if query_size == 0:
-              db.execute('insert into coros_activity (activity_id, sport_type) values (?,?)', (id,sport_type)) 
-    
+            db.execute('CREATE INDEX IF NOT EXISTS idx_coros_activity_id ON coros_activity(activity_id)')
+            db.executemany('''
+                INSERT INTO coros_activity (activity_id, sport_type)
+                SELECT ?1, ?2 WHERE NOT EXISTS (
+                    SELECT 1 FROM coros_activity WHERE activity_id = ?1
+                )
+            ''', rows)
+
     def getUnSyncActivity(self):
         select_un_upload_sql = 'SELECT activity_id,sport_type FROM coros_activity WHERE is_sync_garmin = 0 limit 1000'
         with SqliteDB(self._coros_db_name) as db:

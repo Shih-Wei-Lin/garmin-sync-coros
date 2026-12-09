@@ -13,15 +13,19 @@ class GarminDB:
     def garmin_db_name(self):
         return self._garmin_db_name
 
-     ## 保存Stryd运动信息
     def saveActivity(self, id):
-        exists_select_sql = 'SELECT * FROM garmin_activity WHERE activity_id = ?'
+        self.saveActivities([(id,)])
+
+    def saveActivities(self, rows):
         with SqliteDB(self._garmin_db_name) as db:
-            exists_query_set = db.execute(exists_select_sql, (id,)).fetchall()
-            query_size = len(exists_query_set)
-            if query_size == 0:
-              db.execute('insert into garmin_activity (activity_id) values (?)', (id,)) 
-    
+            db.execute('CREATE INDEX IF NOT EXISTS idx_garmin_activity_id ON garmin_activity(activity_id)')
+            db.executemany('''
+                INSERT INTO garmin_activity (activity_id)
+                SELECT ?1 WHERE NOT EXISTS (
+                    SELECT 1 FROM garmin_activity WHERE activity_id = ?1
+                )
+            ''', rows)
+
     def getUnSyncActivity(self):
         select_un_upload_sql = 'SELECT activity_id FROM garmin_activity WHERE is_sync_coros = 0 limit 1000'
         with SqliteDB(self._garmin_db_name) as db:

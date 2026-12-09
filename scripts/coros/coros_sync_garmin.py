@@ -59,12 +59,7 @@ if __name__ == "__main__":
   all_activities = corosClient.getAllActivities()
   if all_activities == None or len(all_activities) == 0:
       exit()
-  for activity in all_activities:
-      activity_id = activity["labelId"]
-      sport_type = activity["sportType"]
-      coros_db.saveActivity(activity_id, sport_type)
-
-
+  coros_db.saveActivities((activity["labelId"], activity["sportType"]) for activity in all_activities)
 
   un_sync_list = coros_db.getUnSyncActivity()
   if un_sync_list == None or len(un_sync_list) == 0:
